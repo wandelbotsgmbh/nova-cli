@@ -67,7 +67,7 @@ jobs:
 
       - if: matrix.generator == 'python_app'
         # setup-uv publishes no moving major tag; Dependabot updates the version
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
       - if: matrix.generator == 'python_app'
         working-directory: ${{ env.APP }}
         run: |
