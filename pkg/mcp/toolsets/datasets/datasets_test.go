@@ -420,3 +420,37 @@ func TestLiveDatasets(t *testing.T) {
 		t.Errorf("expected NOT_FOUND, got %q", text)
 	}
 }
+
+// NOVA 26.9 answers frame references as objects; poses and frames with them still read.
+func TestListDatasetPoses_FrameAsObject(t *testing.T) {
+	body := strings.NewReplacer(
+		`"frame": "table", "dataset_pose"`, `"frame": {"type": "dataset_frame", "frame": "table"}, "dataset_pose"`,
+		`"reference_frame": null`, `"reference_frame": {"type": "world"}`,
+	).Replace(datasetBody)
+	c, _ := fake(t, map[string]func(http.ResponseWriter){
+		"GET /experimental/cells/cell/datasets/default": jsonAnswer(200, body),
+	})
+	cs := connect(t, c, false)
+	res, text := call(t, cs, "list_dataset_poses", map[string]any{"cell": "cell", "dataset": "default", "frame": "table"})
+	if res.IsError {
+		t.Fatal(text)
+	}
+	var out struct {
+		Poses []datasets.PoseSummary `json:"poses"`
+	}
+	structured(t, res, &out)
+	if len(out.Poses) != 1 || out.Poses[0].DatasetPose != "table-origin" || out.Poses[0].Frame != "table" {
+		t.Errorf("unexpected poses %+v", out.Poses)
+	}
+	res, text = call(t, cs, "describe_dataset", map[string]any{"cell": "cell", "dataset": "default"})
+	if res.IsError {
+		t.Fatal(text)
+	}
+	var described struct {
+		Frames []datasets.FrameSummary `json:"frames"`
+	}
+	structured(t, res, &described)
+	if len(described.Frames) != 1 || described.Frames[0].ReferenceFrame != "world" {
+		t.Errorf("unexpected frames %+v", described.Frames)
+	}
+}
