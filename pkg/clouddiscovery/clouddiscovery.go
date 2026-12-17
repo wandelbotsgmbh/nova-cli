@@ -56,6 +56,17 @@ var (
 type Entra struct {
 	TenantID string
 	ClientID string
+	// CLI is the optional, unvalidated data.entra.cli block; nil if the
+	// deployment publishes none. Use Result.CLIPolicy to validate it.
+	CLI *CLIBlock
+}
+
+// CLIBlock is data.entra.cli as published: the native public client the CLI
+// may use, its permitted flows and the delegated API scopes to request.
+type CLIBlock struct {
+	ClientID string   `json:"client_id"`
+	Flows    []string `json:"flows"`
+	Scopes   []string `json:"scopes"`
 }
 
 // Result is what discovery found. Entra is set only for AuthMethodEntra.
@@ -183,8 +194,9 @@ type configBody struct {
 			AuthMethod string `json:"auth_method"`
 		} `json:"novacloud"`
 		Entra struct {
-			TenantID string `json:"tenant_id"`
-			ClientID string `json:"client_id"`
+			TenantID string    `json:"tenant_id"`
+			ClientID string    `json:"client_id"`
+			CLI      *CLIBlock `json:"cli"`
 		} `json:"entra"`
 	} `json:"data"`
 }
@@ -221,7 +233,7 @@ func fetchConfig(ctx context.Context, c *http.Client, cloud string) (*Result, er
 		return nil, fmt.Errorf("%w: GET %s has no data.novacloud.auth_method", ErrUnusableMetadata, endpoint)
 	}
 	if res.AuthMethod == AuthMethodEntra {
-		e := &Entra{TenantID: strings.TrimSpace(cfg.Data.Entra.TenantID), ClientID: strings.TrimSpace(cfg.Data.Entra.ClientID)}
+		e := &Entra{TenantID: strings.TrimSpace(cfg.Data.Entra.TenantID), ClientID: strings.TrimSpace(cfg.Data.Entra.ClientID), CLI: cfg.Data.Entra.CLI}
 		if e.TenantID == "" || e.ClientID == "" {
 			return nil, fmt.Errorf("%w: GET %s: auth_method is entra but data.entra.tenant_id or client_id is missing", ErrUnusableMetadata, endpoint)
 		}

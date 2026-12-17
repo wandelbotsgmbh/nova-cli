@@ -44,6 +44,7 @@ distributes it.**
 | [0018](0018-nucleus-servers.md) | Nucleus servers are their own target (`--nucleus`, `NOVA_NUCLEUS`) | proposed |
 | [0019](0019-local-instance-mcp-tools.md) | `nova mcp` serves the instance MCP toolsets locally until the service ships | proposed |
 | [0020](0020-novaflow-mcp-bridge.md) | `nova flow mcp` bridges NovaFlow's MCP endpoint to stdio | proposed |
+| [0021](0021-customer-cloud-login.md) | Sign-in to customer-hosted NOVA Cloud with profiles | proposed |
 
 ## Glossary
 
