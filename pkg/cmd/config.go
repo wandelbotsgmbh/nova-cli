@@ -13,6 +13,7 @@ import (
 	"github.com/wandelbotsgmbh/nova-cli/pkg/credentials"
 	"github.com/wandelbotsgmbh/nova-cli/pkg/docker"
 	"github.com/wandelbotsgmbh/nova-cli/pkg/instances"
+	"github.com/wandelbotsgmbh/nova-cli/pkg/oauth"
 )
 
 var showSecretsConfigView bool
@@ -171,8 +172,18 @@ Tokens are redacted unless --show-secrets is given, also with -o json.`,
 			}
 		}
 
+		// the profile of a customer-hosted NOVA Cloud (ADR-0021), if it exists; its
+		// token is never shown here
+		var profile *configProfile
+		if name, src, _ := oauth.ResolveProfile(""); name != "" {
+			if p, err := oauth.LoadProfile(name); err == nil {
+				profile = &configProfile{Name: p.Name, Source: src, CloudURL: p.CloudURL}
+			}
+		}
+
 		if *configViewOutput == outputJSON {
 			view := configView{
+				Profile:  profile,
 				Env:      configSource{Name: string(portalEnvironment), Source: envSource},
 				Settings: values,
 			}
@@ -189,6 +200,9 @@ Tokens are redacted unless --show-secrets is given, also with -o json.`,
 			values["instance"] = fmt.Sprintf("%s (%s, from %s)", t.Name, t.Kind, targetSource)
 		}
 		values["env"] = fmt.Sprintf("%s (from %s)", portalEnvironment, envSource)
+		if profile != nil {
+			values["profile"] = fmt.Sprintf("%s (%s, from %s)", profile.Name, profile.CloudURL, profile.Source)
+		}
 		if nuc.Name != "" {
 			values["nucleus"] = fmt.Sprintf("%s (from %s)", nuc.Name, nucSource)
 		}
@@ -214,6 +228,9 @@ type configView struct {
 	Env configSource `json:"env"`
 	// the targeted Nucleus server; null when there is none
 	Nucleus *configSource `json:"nucleus"`
+	// the customer-hosted NOVA Cloud profile (NOVA_PROFILE, else "default");
+	// omitted when it doesn't exist
+	Profile *configProfile `json:"profile,omitempty"`
 	// the config keys of 'config set' with their values in effect; tokens are
 	// redacted unless --show-secrets
 	Settings map[string]string `json:"settings"`
@@ -224,6 +241,12 @@ type configView struct {
 type configSource struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
+}
+
+type configProfile struct {
+	Name     string `json:"name"`
+	Source   string `json:"source"`
+	CloudURL string `json:"cloud_url"`
 }
 
 type configInstance struct {
