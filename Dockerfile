@@ -1,5 +1,5 @@
 # build on the native platform, cross-compile for the target platform
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4 AS builder
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5 AS builder
 
 ARG FLAGS
 ARG TARGETOS
