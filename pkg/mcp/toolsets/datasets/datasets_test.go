@@ -450,7 +450,7 @@ func TestListDatasetPoses_FrameAsObject(t *testing.T) {
 		Frames []datasets.FrameSummary `json:"frames"`
 	}
 	structured(t, res, &described)
-	if len(described.Frames) != 1 || described.Frames[0].ReferenceFrame != "world" {
+	if len(described.Frames) != 1 || described.Frames[0].ReferenceFrame != "" {
 		t.Errorf("unexpected frames %+v", described.Frames)
 	}
 }

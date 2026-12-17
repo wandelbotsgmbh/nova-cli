@@ -180,7 +180,9 @@ func listRevisions(ctx context.Context, c *novaapi.Client, toolName, cell, datas
 
 // frameRef is a frame a pose or frame refers to. NOVA answers with the frame's id
 // as a string, or, from 26.9, as an object such as {"type": "dataset_frame",
-// "frame": "<id>"}; an object without a frame id (world) names its type.
+// "frame": "<id>"}. World ({"type": "world"}) is empty, as null is in older
+// answers: the tools' output says "world if empty", and create_dataset only takes
+// frame ids. Another object without a frame id names its type.
 type frameRef string
 
 func (f *frameRef) UnmarshalJSON(data []byte) error {
@@ -196,9 +198,12 @@ func (f *frameRef) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &ref); err != nil {
 		return fmt.Errorf("frame reference is neither an id nor an object: %w", err)
 	}
-	if ref.Frame != "" {
+	switch {
+	case ref.Frame != "":
 		*f = frameRef(ref.Frame)
-	} else {
+	case ref.Type == "world":
+		*f = ""
+	default:
 		*f = frameRef(ref.Type)
 	}
 	return nil
