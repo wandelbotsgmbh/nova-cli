@@ -1,12 +1,15 @@
 import { AppRouterCacheProvider } from "@mui/material-nextjs/v16-appRouter";
-import { Inter } from "next/font/google";
+import type { Metadata } from "next";
 import { getExposedRuntimeEnv } from "@/runtimeEnv.ts";
 import { ClientLayout } from "./ClientLayout.tsx";
-import "./global.css";
+import "@wandelbots/design-tokens/css";
+import "@wandelbots/fonts/css";
 
 export const dynamic = "force-dynamic";
 
-const inter = Inter({ subsets: ["latin"] });
+export const metadata: Metadata = {
+  title: "NOVA app",
+};
 
 export default function RootLayout({
   children,
@@ -15,7 +18,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className={inter.className}>
+      <body>
         <AppRouterCacheProvider>
           <ClientLayout env={getExposedRuntimeEnv()}>{children}</ClientLayout>
         </AppRouterCacheProvider>

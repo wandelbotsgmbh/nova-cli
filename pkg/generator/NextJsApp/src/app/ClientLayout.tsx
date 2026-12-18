@@ -9,6 +9,9 @@ import { env as runtimeEnv } from "@/runtimeEnv.ts";
 
 const queryClient = new QueryClient();
 
+// The theme of the design system: colors, fonts and the look of all MUI parts
+const theme = createNovaMuiTheme();
+
 /**
  * Marks a transition from server to browser rendering.
  * Children will only be rendered once mounted in the browser.
@@ -25,13 +28,9 @@ export function ClientLayout({
   useEffect(() => {
     if (!isBrowser) {
       setIsBrowser(true);
-
-      console.log("Runtime ENV from server:\n  ", env);
       Object.assign(runtimeEnv, env);
     }
   }, [isBrowser, env]);
-
-  const theme = createNovaMuiTheme({});
 
   return (
     <ThemeProvider theme={theme}>

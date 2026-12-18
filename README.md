@@ -178,7 +178,7 @@ nova app install my-app                        # build the image, push it, deplo
 The project gets a gitignored env file with the instance, cell and access token, so it runs locally against the instance right away; `nova app update-env` refreshes the token. App names start with a letter and contain only letters, digits and hyphens.
 
 - **Python** ([NovaX](https://github.com/wandelbotsgmbh/wandelbots-nova?tab=readme-ov-file#novax)): uv + FastAPI with the NOVA Python SDK, robot programs included, plus Copilot prompts to develop it with an agent.
-- **TypeScript** (`nextjs_app`): Next.js with the [Wandelbots React components](https://github.com/wandelbotsgmbh/wandelbots-js-react-components).
+- **TypeScript** (`nextjs_app`): Next.js with the [Wandelbots design system](https://wandelbotsgmbh.github.io/nova-design-system/) and the [Wandelbots React components](https://github.com/wandelbotsgmbh/wandelbots-js-react-components).
 - **Go** (`golang_app`) and **Rust** (`rust_app`): a small web server with an OpenAPI spec and a minimal NOVA API client.
 
 ### Container registry

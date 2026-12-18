@@ -3,13 +3,14 @@ WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1
 
-# pnpm only for the build stages (Node 25+ no longer ships corepack)
+# pnpm only for the build stages (Node 25+ no longer ships corepack). Use the
+# same version as in package.json.
 FROM base AS pnpm
-RUN npm install -g pnpm@10.24.0 && npm cache clean --force
+RUN npm install -g pnpm@11.17.0 && npm cache clean --force
 
 # Install dependencies
 FROM pnpm AS deps
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 # Build the app

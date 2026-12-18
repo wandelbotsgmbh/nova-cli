@@ -112,7 +112,8 @@ File and variables per project type (detected by Cargo.toml, go.mod, package.jso
   nextjs_app            .env.local  token NOVA_DEV_ACCESS_TOKEN, instance NOVA_DEV_INSTANCE_URL CELL_ID
   python_app            .env        token NOVA_ACCESS_TOKEN, instance NOVA_API CELL_NAME BASE_PATH
 
-The apps read the file on startup: restart the app after updating (nextjs dev reloads it by itself).
+The apps read the file on startup: restart the app after updating (with nextjs dev, a new token only needs
+a page reload, a new instance url a restart).
 The token is never printed. The output lists the instance settings in effect and notes the ones that
 differ from the targeted instance. -o json names the file (absolute path), what happened to the token
 (refreshed; not_needed; missing: the instance needs one but the login has none; unused) and each

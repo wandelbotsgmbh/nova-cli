@@ -10,7 +10,12 @@ export const env: Partial<ReturnType<typeof getExposedRuntimeEnv>> = {};
 export function getExposedRuntimeEnv() {
   return {
     BASE_PATH: process.env.BASE_PATH,
-    CELL_ID: process.env.CELL_ID,
+    // On an instance, NOVA gives the cell of the app as CELL_NAME. With `pnpm dev`,
+    // CELL_ID from .env.local wins over a CELL_NAME exported in the shell.
+    CELL_ID:
+      process.env.NODE_ENV === "development"
+        ? process.env.CELL_ID || process.env.CELL_NAME
+        : process.env.CELL_NAME || process.env.CELL_ID,
     NODE_ENV: process.env.NODE_ENV,
     NOVA_DEV_INSTANCE_URL: process.env.NOVA_DEV_INSTANCE_URL,
     NOVA_DEV_ACCESS_TOKEN: process.env.NOVA_DEV_ACCESS_TOKEN,

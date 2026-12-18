@@ -50,19 +50,21 @@ jobs:
           HOME=$(mktemp -d) "$RUNNER_TEMP/nova" app create app -g ${{ matrix.generator }}
           ls -la app
 
-      # Next.js: pnpm (the template's Dockerfile version) fetches the Node
-      # version from pnpm-workspace.yaml itself.
+      # Next.js: the pnpm version of the app's package.json, and the Node
+      # version of its .nvmrc, which its image has too.
       - if: matrix.generator == 'nextjs_app'
         uses: pnpm/action-setup@v6
         with:
-          version: 10.24.0
+          package_json_file: _generated/app/package.json
+      - if: matrix.generator == 'nextjs_app'
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: _generated/app/.nvmrc
       - if: matrix.generator == 'nextjs_app'
         working-directory: ${{ env.APP }}
         run: |
           pnpm install --frozen-lockfile
-          pnpm lint
-          pnpm tsc
-          pnpm exec knip
+          pnpm checks
           pnpm build
 
       - if: matrix.generator == 'python_app'

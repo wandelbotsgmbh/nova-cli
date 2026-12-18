@@ -28,6 +28,6 @@ NOVA_DEV_ACCESS_TOKEN=
 # In development this should be set to the cell on your dev instance
 # and is often just called "cell"
 #
-# In production, this is provided to us by the NOVA platform and will
-# be the cell the app was installed into
+# In production, the NOVA platform gives us the cell the app was installed
+# into as CELL_NAME. It replaces this value, see src/runtimeEnv.ts.
 CELL_ID="{{ .InstanceInformation.CellName }}"

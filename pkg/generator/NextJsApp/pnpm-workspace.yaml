@@ -1,3 +1,15 @@
-# If you update this here, make sure to update the version in the Dockerfile,
-# .nvmrc and the @types/node package as well
-useNodeVersion: 26.13.1
+# pnpm waits one day before it installs a new version of a package. Our own
+# packages can be installed on the day of their release.
+minimumReleaseAgeExclude:
+  - "@wandelbots/*"
+
+# Packages that want to run a script after the installation. None of them
+# needs it here.
+# i18next before 26.3.4 has GHSA-6jcc-5g8w-32mx. The robot components still
+# ask for i18next 25; drop this when they ask for 26.
+overrides:
+  i18next: ^26.7.2
+
+allowBuilds:
+  browser-tabs-lock: false
+  sharp: false

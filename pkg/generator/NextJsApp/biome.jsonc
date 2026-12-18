@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -27,6 +27,31 @@
       "preset": "recommended",
       "correctness": {
         "useImportExtensions": "error"
+      },
+      "style": {
+        // Where the design system has a part or an icon, use it instead of the
+        // one of MUI
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "@mui/material": {
+                "importNames": ["Autocomplete", "Select", "TextField"],
+                "message": "Use AdornedAutocomplete, AdornedSelect or AdornedTextField of @wandelbots/mui."
+              },
+              "@mui/material/Autocomplete": "Use AdornedAutocomplete of @wandelbots/mui.",
+              "@mui/material/Select": "Use AdornedSelect of @wandelbots/mui.",
+              "@mui/material/TextField": "Use AdornedTextField of @wandelbots/mui.",
+              "@mui/icons-material": "Use the icons of @wandelbots/icons."
+            },
+            "patterns": [
+              {
+                "group": ["@mui/icons-material/*"],
+                "message": "Use the icons of @wandelbots/icons."
+              }
+            ]
+          }
+        }
       }
     },
     "domains": {
