@@ -26,6 +26,10 @@ and --env / NOVA_ENV override it for a single command.
 Without --env, 'nova login' logs in to the current environment: NOVA_ENV, else the one of
 the targeted cloud instance, else the default (prod on a fresh configuration). So logging
 in again never switches the default to another environment.
+
+Instances that don't accept the portal login, such as a NOVA Cloud with the
+customer's own identity provider, take an access token for that instance instead:
+set NOVA_INSTANCE_TOKEN. It is only sent to the targeted instance, never to the portal.
 `,
 	Example: `
 # Login via interactive device auth flow
@@ -38,6 +42,9 @@ nova login --token <your-refresh-token>
 
 # Login into a specific environment (dev, stg, prod)
 nova login --env dev
+
+# Work against an instance with its own identity provider (no 'nova login' needed)
+NOVA_INSTANCE_TOKEN=<access-token> nova app install --instance my-instance
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()

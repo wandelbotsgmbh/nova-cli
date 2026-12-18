@@ -575,8 +575,11 @@ func createAppProject(appName string) (string, error) {
 		}
 	}
 
-	// the portal login only belongs to cloud instances (see oauth.SendsTokenTo)
-	if token, err := oauth.LoadToken(); err == nil && oauth.SendsTokenTo(currentHost()) {
+	// the portal login only belongs to cloud instances (see oauth.SendsTokenTo); an
+	// instance token wins for its host
+	if token, ok := oauth.InstanceToken(currentHost()); ok {
+		spec.InstanceInformation.AccessToken = token
+	} else if token, err := oauth.LoadToken(); err == nil && oauth.SendsTokenTo(currentHost()) {
 		spec.InstanceInformation.AccessToken = token.OAuth2Token.AccessToken
 	}
 
@@ -717,7 +720,9 @@ func updateAppEnv(dir string, reset bool) (*appEnvResult, error) {
 	// only portal instances need a token (see oauth.SendsTokenTo); refresh it so the file
 	// holds a valid one
 	accessToken := ""
-	if layout.TokenKey != "" && oauth.SendsTokenTo(host) {
+	if token, ok := oauth.InstanceToken(host); ok && layout.TokenKey != "" {
+		accessToken = token
+	} else if layout.TokenKey != "" && oauth.SendsTokenTo(host) {
 		if err := oauth.RefreshTokenOrLogin(host); err != nil {
 			return nil, err
 		}

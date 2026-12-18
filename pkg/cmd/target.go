@@ -131,6 +131,11 @@ func ensureTarget() (instances.Instance, error) {
 	} else {
 		debug.Logf("target: instance %q (from %s): kind %s, host %q, cell %q", t.Name, src, t.Kind, t.Host, t.Cell())
 	}
+	// an explicit token for the target replaces the portal login there (and only there)
+	if token := os.Getenv(oauth.InstanceTokenEnvVar); token != "" && t.Host != "" {
+		oauth.SetInstanceToken(t.Host, token)
+		debug.Logf("target: using %s for host %q", oauth.InstanceTokenEnvVar, t.Host)
+	}
 	return target, nil
 }
 
