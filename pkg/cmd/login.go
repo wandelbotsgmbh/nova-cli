@@ -52,6 +52,12 @@ link and the callback port P: open a second terminal on the machine with the bro
 run 'ssh -N -L 127.0.0.1:P:127.0.0.1:P <user>@<ssh-host>' there, then open the link and
 keep the tunnel open until the login is confirmed. Profiles store the login in the
 config's profiles section, not in the portal login.
+
+Other commands use a profile with --profile or NOVA_PROFILE, or automatically for cloud
+instances bound to it ('nova --profile NAME instance list/select/create'). The access
+token is renewed silently while the identity provider allows it; when it requires a new
+sign-in, commands (also 'nova mcp' and keep-alive) fail with
+'run nova login --profile NAME' instead of opening a browser.
 `,
 	Example: `
 # Login via interactive device auth flow
@@ -124,9 +130,21 @@ var viewTokenCmd = &cobra.Command{
 	Short: "Prints the a valid login token.",
 	Long: `This will print the valid login token, if you are logged in.
 If the token is expired, it will be automatically refreshed and a valid token is returned.
-If you were not logged in before, it will trigger the login process.`,
+If you were not logged in before, it will trigger the login process.
+With a profile (--profile, NOVA_PROFILE, or a targeted cloud instance bound to one) it
+prints that profile's token, renewed silently; it never signs in interactively then.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if s := oauth.ActiveSession(); s != nil {
+			// the profile of the target (or --profile/NOVA_PROFILE): its own
+			// token, renewed silently; never the portal login
+			tok, err := s.AccessToken(context.Background())
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), tok)
+			return nil
+		}
 		err := oauth.RefreshTokenOrLogin("https://" + oauth.WABO_CLOUD_HOST)
 		if err != nil {
 			return err

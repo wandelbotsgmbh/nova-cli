@@ -335,7 +335,7 @@ $ nova k8srun prune -y`,
 			}
 			errOut := cmd.ErrOrStderr()
 			var gone []string
-			checkedID := map[string]string{}
+			checked := map[string]instances.Instance{}
 			var unchecked []pruneEntryJSON
 			failed := 0
 			for _, i := range r.Instances {
@@ -362,7 +362,7 @@ $ nova k8srun prune -y`,
 				if isGone {
 					fmt.Fprintf(errOut, "%q is gone: %s\n", i.Name, reason)
 					gone = append(gone, i.Name)
-					checkedID[i.Name] = i.ID
+					checked[i.Name] = i
 				}
 			}
 
@@ -375,7 +375,7 @@ $ nova k8srun prune -y`,
 			}
 			if len(gone) > 0 && !k8srunPruneDryRun {
 				afterPruneConfirm()
-				if r, gone, unchecked, err = recheckGone(errOut, gone, checkedID, unchecked); err != nil {
+				if r, gone, unchecked, err = recheckGone(errOut, gone, checked, unchecked); err != nil {
 					return err
 				}
 			}

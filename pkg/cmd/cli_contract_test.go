@@ -52,6 +52,8 @@ func resetState(root *cobra.Command) {
 	resetTarget()
 	envSource = "default"
 	oauth.SetActiveEnvironment("")
+	oauth.SetActiveSession(nil)
+	profileSource = ""
 	rejectUnknownSubcommands(root)
 	resetFlags(root)
 }

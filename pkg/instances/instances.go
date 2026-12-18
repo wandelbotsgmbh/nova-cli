@@ -62,6 +62,9 @@ type Instance struct {
 	SSHUser      string `mapstructure:"ssh-user" yaml:"ssh-user,omitempty"`
 	// Env is the portal environment (prod, stg, dev) of a cloud instance.
 	Env string `mapstructure:"env" yaml:"env,omitempty"`
+	// Profile binds a cloud instance of a customer-hosted NOVA Cloud to the login
+	// profile it was listed or created with (instead of Env).
+	Profile string `mapstructure:"profile" yaml:"profile,omitempty"`
 }
 
 // Cell returns the configured cell or DefaultCell.
@@ -142,6 +145,8 @@ type Registry struct {
 	// what Load read, to tell this process's changes from those of others in Save
 	base        []Instance
 	baseCurrent string
+	// selected: Select was called since Load/Save; transient, never persisted
+	selected bool
 }
 
 // Load reads the registry from v. A config without an instances list but with a
@@ -207,6 +212,9 @@ func (r *Registry) Save(v *viper.Viper) error {
 		if err != nil {
 			return err
 		}
+		if err := r.checkProfileConflicts(onDisk.Instances); err != nil {
+			return err
+		}
 		r.Instances = configfile.Merge3(r.base, r.Instances, onDisk.Instances,
 			func(i Instance) string { return i.Name }, func(a, b Instance) bool { return a == b })
 		if r.Current == r.baseCurrent {
@@ -236,8 +244,89 @@ func (r *Registry) Save(v *viper.Viper) error {
 		return err
 	}
 	r.Migrated = false
-	r.base, r.baseCurrent = slices.Clone(r.Instances), r.Current
+	r.base, r.baseCurrent, r.selected = slices.Clone(r.Instances), r.Current, false
 	return nil
+}
+
+// ErrConcurrentRetarget: another process bound the same entry name to another
+// deployment or instance meanwhile.
+var ErrConcurrentRetarget = errors.New("instance entry was changed by another process")
+
+// checkProfileConflicts runs under the config lock before merging: an entry
+// of any kind this registry added or changed must neither overwrite an entry of the
+// same name that another process meanwhile bound to another deployment or
+// instance id, nor share its id with an entry of another deployment that the
+// file now holds. Only conflicts involving a profile (customer-hosted NOVA
+// Cloud) are checked; collisions between portal.wandelbots.io environments
+// stay as they were (IC-1546), as do collisions that already existed at Load.
+func (r *Registry) checkProfileConflicts(disk []Instance) error {
+	byName := func(list []Instance) map[string]Instance {
+		m := make(map[string]Instance, len(list))
+		for _, i := range list {
+			m[i.Name] = i
+		}
+		return m
+	}
+	base, onDisk := byName(r.base), byName(disk)
+	collide := func(a, b Instance) bool {
+		return a.Kind == KindCloud && b.Kind == KindCloud && a.ID != "" && a.ID == b.ID &&
+			(a.Profile != "" || b.Profile != "") && a.Profile != b.Profile
+	}
+	// an entry removed here that another process meanwhile rebound (same name,
+	// maybe the same id, another deployment) is the other process's: not removed
+	mineBy := byName(r.Instances)
+	for name, b := range base {
+		d, onFile := onDisk[name]
+		if _, kept := mineBy[name]; kept || !onFile || SameBinding(d, b) {
+			continue
+		}
+		if d.Profile != "" || b.Profile != "" {
+			return fmt.Errorf("%w: %q now belongs to another NOVA Cloud or instance; not removed, run the command again", ErrConcurrentRetarget, name)
+		}
+	}
+	for _, mine := range r.Instances {
+		if b, ok := base[mine.Name]; ok && b == mine {
+			// not touched here; but a selection made here was validated
+			// against b: it must not select what another process meanwhile
+			// bound to another deployment or instance
+			if mine.Name == r.Current && (r.Current != r.baseCurrent || r.selected) {
+				if d, ok := onDisk[mine.Name]; ok && !SameBinding(d, b) && (d.Profile != "" || b.Profile != "") {
+					return fmt.Errorf("%w: %q now belongs to another NOVA Cloud or instance; not selected, run the command again", ErrConcurrentRetarget, mine.Name)
+				}
+			}
+			continue
+		}
+		// any kind: a stale host or k8srun save must not overwrite an entry
+		// another process meanwhile bound to a profile
+		if d, ok := onDisk[mine.Name]; ok {
+			b, inBase := base[mine.Name]
+			changedElsewhere := !inBase || d != b
+			retarget := d.Kind != mine.Kind || d.ID != mine.ID || d.Profile != mine.Profile || d.Env != mine.Env
+			if changedElsewhere && retarget && (d.Profile != "" || mine.Profile != "") {
+				return fmt.Errorf("%w: %q now belongs to another NOVA Cloud or instance; not overwritten, run the command again", ErrConcurrentRetarget, mine.Name)
+			}
+		}
+		if mine.Kind != KindCloud {
+			continue
+		}
+		for _, d := range disk {
+			if d.Name == mine.Name || !collide(mine, d) {
+				continue
+			}
+			// a collision both sides already had at Load is not new here
+			if bm, ok := base[mine.Name]; ok && collide(bm, d) && base[d.Name] == d {
+				continue
+			}
+			return fmt.Errorf("%w: %q is already the instance %q of another NOVA Cloud; not saved (see IC-1546)", ErrAmbiguousID, mine.ID, d.Name)
+		}
+	}
+	return nil
+}
+
+// SameBinding reports whether a and b are the same instance of the same
+// deployment: kind, remote id, portal environment and profile.
+func SameBinding(a, b Instance) bool {
+	return a.Kind == b.Kind && a.ID == b.ID && a.Env == b.Env && a.Profile == b.Profile
 }
 
 func toMap(i Instance) map[string]any {
@@ -251,6 +340,7 @@ func toMap(i Instance) map[string]any {
 		"kubeconfig":    i.Kubeconfig,
 		"ssh-user":      i.SSHUser,
 		"env":           i.Env,
+		"profile":       i.Profile,
 	} {
 		if val != "" {
 			m[k] = val
@@ -321,7 +411,7 @@ func (r *Registry) Select(name string) error {
 	if _, ok := r.Get(name); !ok {
 		return notFound(name)
 	}
-	r.Current = name
+	r.Current, r.selected = name, true
 	return nil
 }
 
@@ -341,6 +431,57 @@ func (r *Registry) FreeName(base string) string {
 func (r *Registry) FindByID(kind Kind, id string) (Instance, bool) {
 	for _, i := range r.Instances {
 		if i.Kind == kind && i.ID == id && id != "" {
+			return i, true
+		}
+	}
+	return Instance{}, false
+}
+
+// ErrAmbiguousID: several cloud entries of different deployments have the ID.
+var ErrAmbiguousID = errors.New("instance id is used by several NOVA Clouds")
+
+// FindCloudByID returns the cloud entry with the remote ID. Entries of a
+// customer-hosted NOVA Cloud (Profile) never match one of another deployment:
+// if a profile entry shares the ID with an entry of another deployment, the ID
+// alone is ambiguous and an error is returned (select the entry by name).
+// Collisions between portal.wandelbots.io environments keep the previous
+// behaviour (first match).
+func (r *Registry) FindCloudByID(id string) (Instance, bool, error) {
+	var found []Instance
+	for _, i := range r.Instances {
+		if i.Kind == KindCloud && i.ID == id && id != "" {
+			found = append(found, i)
+		}
+	}
+	if len(found) == 0 {
+		return Instance{}, false, nil
+	}
+	for _, i := range found[1:] {
+		if (i.Profile != "" || found[0].Profile != "") && i.Profile != found[0].Profile {
+			return Instance{}, false, fmt.Errorf("%w: %q; use the entry's name (see 'nova instance list')", ErrAmbiguousID, id)
+		}
+	}
+	return found[0], true, nil
+}
+
+// FindProfileID returns the cloud entry with the remote ID bound to profile;
+// with profile "", the first entry without a profile (portal.wandelbots.io
+// environments are not told apart here, see IC-1546).
+func (r *Registry) FindProfileID(id, profile string) (Instance, bool) {
+	for _, i := range r.Instances {
+		if i.Kind == KindCloud && i.ID == id && id != "" && i.Profile == profile {
+			return i, true
+		}
+	}
+	return Instance{}, false
+}
+
+// FindCloudByIDAnyDeployment returns a cloud entry with the remote ID that
+// belongs to another deployment than profile, if one is involved: a profile
+// entry when profile is "", or an entry of another (or no) profile.
+func (r *Registry) FindCloudByIDAnyDeployment(id, profile string) (Instance, bool) {
+	for _, i := range r.Instances {
+		if i.Kind == KindCloud && i.ID == id && id != "" && i.Profile != profile {
 			return i, true
 		}
 	}

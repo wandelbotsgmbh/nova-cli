@@ -23,6 +23,15 @@ type IdP struct {
 	CompleteURI bool
 	// Deny makes the sign-in fail with access_denied.
 	Deny bool
+	// Status, when set, answers token requests with this HTTP status (and
+	// error code ErrorCode, if any) instead of a token.
+	Status    int
+	ErrorCode string
+	// KeepRefreshToken makes a refresh answer without a new refresh token.
+	KeepRefreshToken bool
+
+	refresh   map[string]bool // refresh tokens that may be redeemed (once)
+	Refreshes int             // successful refresh_token grants
 
 	mu         sync.Mutex
 	challenges map[string]authRequest // code -> request
@@ -64,6 +73,17 @@ func (i *IdP) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return answer(200, a), nil
 	}
+	if i.Status != 0 {
+		a := map[string]any{"error_description": "secret-description"}
+		if i.ErrorCode != "" {
+			a["error"] = i.ErrorCode
+		}
+		r := answer(i.Status, a)
+		if i.Status/100 == 3 {
+			r.Header.Set("Location", "https://evil.example/steal")
+		}
+		return r, nil
+	}
 	if i.Deny {
 		return answer(400, map[string]any{"error": "access_denied", "error_description": "secret-description"}), nil
 	}
@@ -79,13 +99,42 @@ func (i *IdP) RoundTrip(r *http.Request) (*http.Response, error) {
 		if !ok || base64.RawURLEncoding.EncodeToString(sum[:]) != req.challenge || form.Get("redirect_uri") != req.redirect {
 			return answer(400, map[string]any{"error": "invalid_grant"}), nil
 		}
+	case "refresh_token":
+		// rotation: a refresh token works once, like a revoked one afterwards
+		if !i.refresh[form.Get("refresh_token")] {
+			return answer(400, map[string]any{"error": "invalid_grant", "error_description": "secret-description"}), nil
+		}
+		delete(i.refresh, form.Get("refresh_token"))
+		i.Refreshes++
 	default:
 		return answer(400, map[string]any{"error": "unsupported_grant_type"}), nil
 	}
 	i.n++
 	at := fmt.Sprintf("test-access-token-%d", i.n)
 	i.Issued = append(i.Issued, at)
-	return answer(200, map[string]any{"access_token": at, "refresh_token": fmt.Sprintf("test-refresh-token-%d", i.n), "token_type": "Bearer", "expires_in": 3600}), nil
+	a := map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": 3600}
+	if form.Get("grant_type") != "refresh_token" || !i.KeepRefreshToken {
+		rt := fmt.Sprintf("test-refresh-token-%d", i.n)
+		i.allowRefresh(rt)
+		a["refresh_token"] = rt
+	} else {
+		i.allowRefresh(form.Get("refresh_token")) // not rotated: stays valid
+	}
+	return answer(200, a), nil
+}
+
+// AllowRefresh registers a refresh token the IdP accepts once.
+func (i *IdP) AllowRefresh(rt string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.allowRefresh(rt)
+}
+
+func (i *IdP) allowRefresh(rt string) {
+	if i.refresh == nil {
+		i.refresh = map[string]bool{}
+	}
+	i.refresh[rt] = true
 }
 
 // Authorize plays the user signing in at authURL and returns the callback

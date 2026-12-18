@@ -24,6 +24,8 @@ type instanceJSON struct {
 	ID string `json:"id,omitempty"`
 	// portal environment of a cloud instance (prod, stg, dev)
 	Env string `json:"env,omitempty"`
+	// login profile of a cloud instance of a customer-hosted NOVA Cloud (instead of env)
+	Profile string `json:"profile,omitempty"`
 	// absolute path of the stored kubeconfig (k8srun, host)
 	Kubeconfig string `json:"kubeconfig,omitempty"`
 	// the selected instance ('nova instance select'); --instance / NOVA_INSTANCE don't change it
@@ -40,6 +42,7 @@ func newInstanceJSON(i instances.Instance, current string) instanceJSON {
 		Cell:     i.Cell(),
 		ID:       i.ID,
 		Env:      i.Env,
+		Profile:  i.Profile,
 		Selected: i.Name != "" && i.Name == current,
 		Local:    true,
 	}
@@ -56,14 +59,16 @@ func instanceListJSON(r *instances.Registry, unregistered []portal.UserInstance)
 	for _, i := range r.Instances {
 		list = append(list, newInstanceJSON(i, r.Current))
 	}
+	profile, env := cloudBinding()
 	for _, c := range unregistered {
 		list = append(list, instanceJSON{
-			Name: c.InstanceId,
-			Kind: string(instances.KindCloud),
-			Host: c.Host,
-			Cell: instances.DefaultCell,
-			ID:   c.InstanceId,
-			Env:  string(portalEnvironment),
+			Name:    c.InstanceId,
+			Kind:    string(instances.KindCloud),
+			Host:    c.Host,
+			Cell:    instances.DefaultCell,
+			ID:      c.InstanceId,
+			Env:     env,
+			Profile: profile,
 		})
 	}
 	return list

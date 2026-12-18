@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -60,8 +61,9 @@ The server starts on the selected instance ('nova instance select <name>'). The 
 can switch it for the session with list_instances and use_instance; that never changes
 the selection in the config. Pinned with --instance <name> or NOVA_INSTANCE (e.g. in the
 "env" of the MCP client config), the server stays on that instance and doesn't offer
-those tools. Cloud instances need a 'nova login'; the login is refreshed automatically
-while the server runs.
+those tools. Cloud instances need a 'nova login' (or, for instances of a customer-hosted
+NOVA Cloud, 'nova login --profile NAME'); each request uses the login of its instance,
+which is refreshed automatically while the server runs, never interactively.
 
 Example for Claude Code ('.mcp.json') or Cursor ('.cursor/mcp.json'):
 
@@ -100,17 +102,29 @@ Diagnostics go to stderr; stdout carries only the MCP protocol.`,
 		}
 		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
-		session := &mcpSession{current: t.Name}
+		session := &mcpSession{current: t.Name, base: oauth.ActiveSession()}
+		// every request is authorized by the session of the instance its tool call is
+		// pinned to (mcpSession.auth), never by a process-wide login
+		oauth.SetActiveSession(nil)
+		profile := ""
+		if session.base != nil {
+			profile = session.base.Name()
+			session.sessions = map[string]*oauth.ProfileSession{profile: session.base}
+		}
 		base := ""
 		if t.Host != "" {
 			base = nova.HostWithProtocol(t.Host) + nova.API_BASE_V2
 		} else {
 			fmt.Fprintln(os.Stderr, "note: no instance selected; the agent can pick one with list_instances and use_instance")
 		}
-		client := novaapi.NewClient(base, httpx.Client(), session.auth, logger)
+		hc := httpx.Client()
+		// net/http keeps the Authorization header on redirects to subdomains: a
+		// profile's login never follows one
+		hc.CheckRedirect = session.checkRedirect
+		client := novaapi.NewClient(base, hc, session.auth, logger)
 		// the startup target with its login environment, so calls pinned to it keep it
 		// after a switch
-		client.SwitchTarget(novaapi.Target{BaseURL: base, Env: string(oauth.ActiveEnvironment())})
+		client.SwitchTarget(novaapi.Target{BaseURL: base, Env: string(oauth.ActiveEnvironment()), Profile: profile})
 		session.client = client
 		var switcher tool.InstanceSwitcher
 		if !pinned {
@@ -167,6 +181,10 @@ type mcpSession struct {
 	mu      sync.Mutex
 	client  *novaapi.Client
 	current string
+	// base authorizes requests not pinned to a target (nil: the portal login);
+	// sessions holds the profile sessions of the instances used, by profile
+	base     *oauth.ProfileSession
+	sessions map[string]*oauth.ProfileSession
 }
 
 // auth authenticates every request. Unlike one-shot commands it never starts an
@@ -177,10 +195,33 @@ type mcpSession struct {
 func (m *mcpSession) auth(ctx context.Context, req *http.Request) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// a customer-hosted NOVA Cloud: only its session, only to its hosts; no
+	// fallback to another login
+	ps := m.base
+	t, pinned := novaapi.PinnedTarget(ctx)
+	if pinned {
+		ps = nil
+		if t.Profile != "" {
+			if ps = m.sessions[t.Profile]; ps == nil {
+				return fmt.Errorf("no login of profile %q in this session", t.Profile)
+			}
+		}
+	}
+	if ps != nil {
+		if err := ps.Authorize(req); err != nil {
+			return err
+		}
+		return version.SetUserAgent(ctx, req)
+	}
 	// the login environment of the instance this call is pinned to; LoadToken in
 	// SetAuthForRequest reads the active one, which is only changed under mu
-	if t, ok := novaapi.PinnedTarget(ctx); ok && t.Env != "" {
+	if pinned && t.Env != "" {
 		oauth.SetActiveEnvironment(oauth.AuthEnvironment(t.Env))
+	}
+	// the destinations of profiles configured meanwhile (another terminal) are
+	// read fresh: the legacy logins never go there, not even a renewal
+	if oauth.ProfileOwnsHostIn(m.freshConfig(), req.URL.Host) {
+		return fmt.Errorf("%w: %s belongs to a NOVA Cloud profile; select an instance bound to it", oauth.ErrForeignHost, req.URL.Hostname())
 	}
 	if oauth.SendsTokenTo(req.URL.Host) {
 		env := oauth.ActiveEnvironment()
@@ -202,6 +243,33 @@ func (m *mcpSession) auth(ctx context.Context, req *http.Request) error {
 	return version.SetUserAgent(ctx, req)
 }
 
+// checkRedirect refuses redirects of requests to a host of a profile session
+// of this server (pinned or not) and redirects into any configured profile's
+// destination (legacy logins must not follow there); other requests follow up
+// to 10 as by default.
+func (m *mcpSession) checkRedirect(req *http.Request, via []*http.Request) error {
+	// under mu: RedirectIntoProfile reads the config, which a renewal in auth
+	// reloads concurrently
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if oauth.RedirectIntoProfile(req) || (req.URL != nil && oauth.ProfileOwnsHostIn(m.freshConfig(), req.URL.Host)) {
+		return http.ErrUseLastResponse
+	}
+	host := via[0].URL.Host
+	if m.base != nil && m.base.Owns(host) {
+		return http.ErrUseLastResponse
+	}
+	for _, s := range m.sessions {
+		if s.Owns(host) {
+			return http.ErrUseLastResponse
+		}
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
+
 // hasBasicAuth reports whether basic auth credentials are configured.
 func hasBasicAuth() bool {
 	c, err := credentials.GetBasicAuth()
@@ -209,16 +277,26 @@ func hasBasicAuth() bool {
 }
 
 // registry reads the instance registry fresh from the config file, so instances added
-// in another terminal show up. Read only, never written.
-func (m *mcpSession) registry() (*instances.Registry, error) {
+// in another terminal show up. Read only, never written. It also returns the config
+// it was read from: profiles of its entries are loaded from the same state.
+func (m *mcpSession) registry() (*instances.Registry, *viper.Viper, error) {
+	v := m.freshConfig()
+	r, err := instances.Load(v)
+	return r, v, err
+}
+
+// freshConfig reads the config file anew (the global config if it can't be
+// read), so profiles and instances added in another terminal are seen. Callers
+// hold mu.
+func (m *mcpSession) freshConfig() *viper.Viper {
 	if file := viper.ConfigFileUsed(); file != "" {
-		v := viper.New()
-		v.SetConfigFile(file)
-		if err := v.ReadInConfig(); err == nil {
-			return instances.Load(v)
+		fresh := viper.New()
+		fresh.SetConfigFile(file)
+		if err := fresh.ReadInConfig(); err == nil {
+			return fresh
 		}
 	}
-	return instances.Load(viper.GetViper())
+	return viper.GetViper()
 }
 
 func instanceInfo(i instances.Instance, current string) tool.InstanceInfo {
@@ -229,7 +307,7 @@ func instanceInfo(i instances.Instance, current string) tool.InstanceInfo {
 func (m *mcpSession) List() ([]tool.InstanceInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, err := m.registry()
+	r, _, err := m.registry()
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +326,7 @@ func (m *mcpSession) Use(name string) (tool.InstanceInfo, error) {
 	// viper and the active environment are shared with the requests of other tool calls
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, err := m.registry()
+	r, cfg, err := m.registry()
 	if err != nil {
 		return tool.InstanceInfo{}, err
 	}
@@ -259,14 +337,32 @@ func (m *mcpSession) Use(name string) (tool.InstanceInfo, error) {
 	if i.Host == "" {
 		return tool.InstanceInfo{}, fmt.Errorf("instance %q has no host", name)
 	}
-	env, _, err := resolveEnv(i)
+	profile, src, err := sessionProfile(i)
 	if err != nil {
 		return tool.InstanceInfo{}, err
 	}
-	// tool calls already running keep their pinned target (and its environment)
-	m.client.SwitchTarget(novaapi.Target{BaseURL: nova.HostWithProtocol(i.Host) + nova.API_BASE_V2, Env: string(env)})
+	var env oauth.AuthEnvironment
+	if profile != "" {
+		ps := m.sessions[profile]
+		if ps == nil {
+			if ps, err = startProfileSessionFrom(cfg, profile, src); err != nil {
+				return tool.InstanceInfo{}, err
+			}
+		}
+		if err := trustEntryHost(ps, i); err != nil {
+			return tool.InstanceInfo{}, err
+		}
+		if m.sessions == nil {
+			m.sessions = map[string]*oauth.ProfileSession{}
+		}
+		m.sessions[profile] = ps
+	} else if env, _, err = resolveEnv(i); err != nil {
+		return tool.InstanceInfo{}, err
+	}
+	// tool calls already running keep their pinned target (and its login)
+	m.client.SwitchTarget(novaapi.Target{BaseURL: nova.HostWithProtocol(i.Host) + nova.API_BASE_V2, Env: string(env), Profile: profile})
 	m.current = i.Name
-	debug.Logf("mcp: session target switched to instance %q (host %q, env %s)", i.Name, i.Host, env)
+	debug.Logf("mcp: session target switched to instance %q (host %q, env %q, profile %q)", i.Name, i.Host, env, profile)
 	return instanceInfo(i, m.current), nil
 }
 

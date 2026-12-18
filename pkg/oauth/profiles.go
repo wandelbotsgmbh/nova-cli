@@ -65,10 +65,45 @@ func ResolveProfile(flag string) (name, source string, explicit bool) {
 	return DefaultProfile, "default", false
 }
 
+// ProfileConfigured reports whether the config has an entry profiles.<name>,
+// valid or not: also a null or non-map entry (viper.IsSet misses
+// "default: null"), and any name when profiles itself is not a map.
+func ProfileConfigured(name string) bool {
+	return profileConfigured(viper.GetViper(), name)
+}
+
+// ProfileConfiguredIn is ProfileConfigured on the config snapshot v.
+func ProfileConfiguredIn(v *viper.Viper, name string) bool { return profileConfigured(v, name) }
+
+func profileConfigured(v *viper.Viper, name string) bool {
+	if v.IsSet(profilesKey + "." + name) {
+		return true
+	}
+	raw := v.Get(profilesKey)
+	if raw == nil {
+		return false
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return true
+	}
+	for k := range m {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadProfile reads profiles.<name> from the config.
+
 func LoadProfile(name string) (Profile, error) {
 	return loadProfile(viper.GetViper(), name)
 }
+
+// LoadProfileFrom is LoadProfile on the config snapshot v, so a profile is
+// read from the same state as the entries bound to it.
+func LoadProfileFrom(v *viper.Viper, name string) (Profile, error) { return loadProfile(v, name) }
 
 func loadProfile(v *viper.Viper, name string) (Profile, error) {
 	if err := ValidateProfileName(name); err != nil {
@@ -89,9 +124,9 @@ func loadProfile(v *viper.Viper, name string) (Profile, error) {
 	p.Token.AccessToken = v.GetString(k + "token.access-token")
 	p.Token.RefreshToken = v.GetString(k + "token.refresh-token")
 	p.Token.TokenType = v.GetString(k + "token.token-type")
-	if e := v.GetString(k + "token.expiry"); e != "" {
-		p.Token.Expiry, _ = time.Parse(time.RFC3339, e)
-	}
+	// YAML reads an unquoted RFC 3339 expiry back as a timestamp, not a
+	// string; an unreadable one stays zero (counts as expired when renewing)
+	p.Token.Expiry = v.GetTime(k + "token.expiry")
 	return p, nil
 }
 

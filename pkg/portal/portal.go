@@ -76,8 +76,29 @@ func NewPortalNonInteractive(environment oauth.AuthEnvironment) (*Portal, error)
 	return newPortal(getPortalHost(environment))
 }
 
+// NewProfilePortal is the Portal API of a customer-hosted NOVA Cloud profile
+// (its derived https://api.portal.<cluster-domain>), authorized only by that
+// profile's session. Redirects are never followed, so the token never leaves
+// for another host, and there is no fallback to portal.wandelbots.io.
+func NewProfilePortal(s *oauth.ProfileSession) (*Portal, error) {
+	if s == nil || s.PortalAPIURL() == "" {
+		return nil, errors.New("no Portal API for this profile")
+	}
+	hc := *httpx.Client()
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client, err := NewClientWithResponses(strings.TrimSuffix(s.PortalAPIURL(), "/")+"/",
+		WithHTTPClient(&hc), WithRequestEditorFn(s.EditRequest), WithRequestEditorFn(version.SetUserAgent))
+	if err != nil {
+		return nil, err
+	}
+	return &Portal{client: client}, nil
+}
+
 func newPortal(host string) (*Portal, error) {
-	client, error := NewClientWithResponses(host, WithHTTPClient(httpx.Client()), WithRequestEditorFn(oauth.SetAuthForClient), WithRequestEditorFn(version.SetUserAgent))
+	// the legacy login never follows a redirect into a profile's destination
+	hc := httpx.Client()
+	hc.CheckRedirect = oauth.NoRedirectIntoProfile
+	client, error := NewClientWithResponses(host, WithHTTPClient(hc), WithRequestEditorFn(oauth.SetAuthForClient), WithRequestEditorFn(version.SetUserAgent))
 	if error != nil {
 		return nil, error
 	}
