@@ -287,6 +287,9 @@ jobs:
     timeout-minutes: 45
     env:
       PORTAL_PROD_REFRESH_TOKEN: ${{ secrets.PORTAL_PROD_REFRESH_TOKEN }}
+      # NovaFlow 2026.12.152 doesn't start routine-resolver on cloud instances
+      # (wandelbotsgmbh/novaflow#2354): drop the pin with the next release.
+      NOVAFLOW_VERSION: 2026.12.54
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

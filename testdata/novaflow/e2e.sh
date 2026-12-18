@@ -3,6 +3,7 @@
 # install NovaFlow, round-trip a flow through push/get/backup/delete/restore,
 # uninstall, and check that the flow survives a reinstall.
 # Usage: testdata/novaflow/e2e.sh [workdir]
+# NOVAFLOW_VERSION installs that NovaFlow version instead of the latest.
 set -eu
 
 dir=$(cd "$(dirname "$0")" && pwd)
@@ -15,13 +16,20 @@ nova() { "$retry" nova "$@"; }
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+install_novaflow() {
+  if [ -n "${NOVAFLOW_VERSION:-}" ]; then
+    nova flow install --yes --timeout 15m --version "$NOVAFLOW_VERSION"
+  else
+    nova flow install --yes --timeout 15m
+  fi
+}
 has_flow() { nova flow list | awk 'NR > 1 { print $1 }' | grep -qx "$id"; }
 
 step "status"
 nova flow status
 
 step "install"
-nova flow install --yes --timeout 15m
+install_novaflow
 nova flow status | tee "$work/status.txt"
 grep -q '^Installed: *yes' "$work/status.txt" || fail "NovaFlow not installed"
 
@@ -61,7 +69,7 @@ nova flow status | tee "$work/status.txt"
 grep -q '^Installed: *no' "$work/status.txt" || fail "NovaFlow still installed"
 
 step "reinstall keeps the flows"
-nova flow install --yes --timeout 15m
+install_novaflow
 has_flow || fail "$id lost after reinstall"
 
 step "cleanup"
