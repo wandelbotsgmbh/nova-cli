@@ -24,6 +24,19 @@ var listPortalInstancesIn = func(env oauth.AuthEnvironment) ([]portal.UserInstan
 	return p.ListInstances()
 }
 
+// listProfileInstances lists the instances of a profile's Portal API. Replaced in tests.
+var listProfileInstances = func(name string) ([]portal.UserInstance, error) {
+	sess, err := startProfileSession(name, "instance entry")
+	if err != nil {
+		return nil, err
+	}
+	p, err := portal.NewProfilePortal(sess)
+	if err != nil {
+		return nil, err
+	}
+	return p.ListInstances()
+}
+
 var pruneInstancesCmd = &cobra.Command{
 	Use:         "prune",
 	Args:        cobra.NoArgs,
@@ -52,13 +65,19 @@ $ nova instance prune`,
 		errOut := cmd.ErrOrStderr()
 		var gone []string
 		var unchecked []pruneEntryJSON
-		checkedID := map[string]string{}
+		checked := map[string]instances.Instance{}
 		skipped := 0
 
 		// cloud entries: one portal listing per environment, in that environment
 		byEnv := map[oauth.AuthEnvironment][]instances.Instance{}
+		byProfile := map[string][]instances.Instance{}
 		for _, i := range r.Instances {
 			if i.Kind != instances.KindCloud {
+				continue
+			}
+			if i.Profile != "" && i.ID != "" {
+				// a customer-hosted NOVA Cloud: listed by its own Portal with its login
+				byProfile[i.Profile] = append(byProfile[i.Profile], i)
 				continue
 			}
 			env, err := oauth.ParseEnvironment(i.Env)
@@ -80,6 +99,9 @@ $ nova instance prune`,
 		}
 		sort.Strings(envs)
 		active := oauth.ActiveEnvironment()
+		// the environments' listings use the portal login, never a profile's
+		activeSession := oauth.ActiveSession()
+		oauth.SetActiveSession(nil)
 		for _, e := range envs {
 			env := oauth.AuthEnvironment(e)
 			oauth.SetActiveEnvironment(env)
@@ -99,11 +121,39 @@ $ nova instance prune`,
 			for _, i := range byEnv[env] {
 				if !exists[i.ID] {
 					gone = append(gone, i.Name)
-					checkedID[i.Name] = i.ID
+					checked[i.Name] = i
 				}
 			}
 		}
 		oauth.SetActiveEnvironment(active)
+		oauth.SetActiveSession(activeSession)
+
+		profiles := make([]string, 0, len(byProfile))
+		for name := range byProfile {
+			profiles = append(profiles, name)
+		}
+		sort.Strings(profiles)
+		for _, name := range profiles {
+			listed, err := listProfileInstances(name)
+			if err != nil {
+				for _, i := range byProfile[name] {
+					reason := fmt.Sprintf("can't list the instances of profile %q: %v", name, err)
+					fmt.Fprintf(errOut, "keeping %q: %s\n", i.Name, reason)
+					unchecked = append(unchecked, pruneEntryJSON{Name: i.Name, Kind: string(i.Kind), Reason: reason})
+				}
+				continue
+			}
+			exists := map[string]bool{}
+			for _, c := range listed {
+				exists[c.InstanceId] = true
+			}
+			for _, i := range byProfile[name] {
+				if !exists[i.ID] {
+					gone = append(gone, i.Name)
+					checked[i.Name] = i
+				}
+			}
+		}
 
 		for _, i := range r.Instances {
 			if i.Kind != instances.KindK8sRun {
@@ -130,13 +180,13 @@ $ nova instance prune`,
 			if isGone {
 				fmt.Fprintf(errOut, "%q is gone: %s\n", i.Name, reason)
 				gone = append(gone, i.Name)
-				checkedID[i.Name] = i.ID
+				checked[i.Name] = i
 			}
 		}
 
 		if len(gone) > 0 && !instancePruneDryRun {
 			n := len(unchecked)
-			if r, gone, unchecked, err = recheckGone(errOut, gone, checkedID, unchecked); err != nil {
+			if r, gone, unchecked, err = recheckGone(errOut, gone, checked, unchecked); err != nil {
 				return err
 			}
 			skipped += len(unchecked) - n
@@ -153,9 +203,11 @@ $ nova instance prune`,
 
 // recheckGone reloads the list right before removing and keeps the gone entries that
 // changed since they were checked: another session may have recreated one under the same
-// name (other id), or kubectl/kind may have added a context to a k8srun kubeconfig. Kept
-// entries are reported in unchecked; they are a rule, not a failed check.
-func recheckGone(errOut io.Writer, gone []string, checkedID map[string]string, unchecked []pruneEntryJSON) (*instances.Registry, []string, []pruneEntryJSON, error) {
+// name (other id, or the same id of another deployment: profile or environment), or
+// kubectl/kind may have added a context to a k8srun kubeconfig. Kept entries are reported
+// in unchecked; they are a rule, not a failed check. Registry.Save repeats the binding
+// check under the lock.
+func recheckGone(errOut io.Writer, gone []string, checked map[string]instances.Instance, unchecked []pruneEntryJSON) (*instances.Registry, []string, []pruneEntryJSON, error) {
 	afterPruneConfirm()
 	r, err := loadRegistry()
 	if err != nil {
@@ -166,7 +218,7 @@ func recheckGone(errOut io.Writer, gone []string, checkedID map[string]string, u
 		i, ok := r.Get(name)
 		why := ""
 		switch {
-		case !ok || i.ID != checkedID[name]:
+		case !ok || !instances.SameBinding(i, checked[name]):
 			why = "it was changed meanwhile"
 		case i.Kind == instances.KindK8sRun:
 			why = kubeconfigShared(i)

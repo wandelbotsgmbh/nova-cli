@@ -114,6 +114,9 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&envFlag, "env", "",
 		"(Wandelbots internal) Portal environment for this invocation: prod, stg or dev (default: the environment of the cloud instance, else of the last 'nova login'; env: NOVA_ENV)")
 
+	rootCmd.PersistentFlags().StringVar(&profileFlag, "profile", "",
+		"Login profile of a customer-hosted NOVA Cloud for this invocation (see 'nova login --help'); cloud instances bound to a profile use it automatically (env: NOVA_PROFILE)")
+
 	// --instance only takes local entries (an unknown name is an error), so no portal lookup
 	_ = rootCmd.RegisterFlagCompletionFunc("instance", func(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return completeLocalInstance(cmd, nil, toComplete)

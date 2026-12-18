@@ -62,14 +62,25 @@ var instanceCmd = &cobra.Command{
 	Long: `Manage the NOVA instances the CLI works against.
 
 The CLI keeps a local list of named instances. Each has a kind:
-  cloud    an instance on portal.wandelbots.io (create, start, stop, delete via this command)
+  cloud    an instance on portal.wandelbots.io or a customer-hosted NOVA Cloud
+           (create, start, stop, delete via this command)
   host     any reachable NOVA host, e.g. an on-prem IPC (register with 'nova instance add')
   k8srun   a Wandelbots-internal Kubernetes cluster with a kubeconfig (see 'nova k8srun')
 
 Commands work against the selected instance ('nova instance select'). Override it for a
 single invocation with the global --instance <name> flag or the NOVA_INSTANCE environment
 variable; neither changes the selection. Settings such as host, cellname, nucleus-host and
-nucleus-token are stored per instance.`,
+nucleus-token are stored per instance.
+
+Customer-hosted NOVA Cloud: cloud instances listed or created with a login profile
+('nova login --cloud-url ... --profile NAME') are bound to it and always use its login
+and Portal; selecting one switches the login automatically, selecting another instance
+switches back, and no login is signed out. Login of an invocation: --profile, else
+NOVA_PROFILE, else the targeted instance's profile; commands without an instance entry
+(list, create, select <id>) use the profile "default" if it exists and --env/NOVA_ENV
+isn't given, else portal.wandelbots.io. Contradicting choices (--profile with --env, a
+profile on a portal.wandelbots.io instance, another profile than the instance's) are
+errors; nothing is rebound.`,
 	Example: `# register an on-prem instance and select it
 $ nova instance add lab --host 192.168.1.10 --cell line1
 $ nova instance select lab
@@ -79,7 +90,11 @@ $ nova instance list
 
 # run a single command against another instance
 $ nova --instance my-cloud-instance app list
-$ NOVA_INSTANCE=lab nova cell list`,
+$ NOVA_INSTANCE=lab nova cell list
+
+# list and select an instance of a customer-hosted NOVA Cloud (profile "acme")
+$ nova --profile acme instance list
+$ nova --profile acme instance select <instance-id>`,
 }
 
 var addInstanceCmd = &cobra.Command{
@@ -199,7 +214,10 @@ Only works for cloud instances; use 'nova instance remove' to forget a host entr
 		if err != nil {
 			return err
 		}
-		inst, local := lookupCloudEntry(r, name)
+		inst, local, err := lookupCloudEntry(r, name)
+		if err != nil {
+			return err
+		}
 		if local {
 			if err := requireKind(inst, instances.KindCloud, "delete"); err != nil {
 				return err
@@ -207,9 +225,11 @@ Only works for cloud instances; use 'nova instance remove' to forget a host entr
 			if err := useInstanceEnv(inst); err != nil {
 				return err
 			}
+		} else if err := useUnboundCloud(); err != nil {
+			return err
 		}
 
-		p, err := portal.NewPortal(portalEnvironment)
+		p, err := newCloudPortal(true)
 		if err != nil {
 			return err
 		}
@@ -233,12 +253,17 @@ var listInstancesCmd = &cobra.Command{
 	Annotations: noTarget,
 	Short:       "Lists all instances",
 	Long: `Lists all instances in the local list; '*' marks the selected one.
-When logged in to portal.wandelbots.io, cloud instances that aren't in the local list yet
-are appended (select them with 'nova instance select <id>').
+When logged in, cloud instances of the portal that aren't in the local list yet are
+appended (select them with 'nova instance select <id>'): portal.wandelbots.io, or with
+--profile (or the profile "default") the customer-hosted NOVA Cloud's Portal; the ENV
+column then shows profile:<name>.
 
 With --cloud, lists the instances on portal.wandelbots.io in the previous format
 (id, host, status, sandbox name).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := useUnboundCloud(); err != nil {
+			return err
+		}
 		if listCloudInstances || listVerboseInstances {
 			if *instanceListOutput == outputJSON {
 				return listPortalInstancesJSON(cmd)
@@ -252,14 +277,15 @@ With --cloud, lists the instances on portal.wandelbots.io in the previous format
 		}
 
 		var unregistered []portal.UserInstance
+		boundProfile, _ := cloudBinding()
 		if loggedIn() {
-			if p, err := portal.NewPortalNonInteractive(portalEnvironment); err != nil {
+			if p, err := newCloudPortal(false); err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning: can't list cloud instances:", err)
 			} else if cloud, err := p.ListInstances(); err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning: can't list cloud instances:", err)
 			} else {
 				for _, c := range cloud {
-					if _, ok := r.FindByID(instances.KindCloud, c.InstanceId); !ok {
+					if _, ok := r.FindProfileID(c.InstanceId, boundProfile); !ok {
 						unregistered = append(unregistered, c)
 					}
 				}
@@ -288,16 +314,16 @@ func printInstanceList(out io.Writer, r *instances.Registry, unregistered []port
 		if i.Name == r.Current {
 			mark = "*"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", mark, i.Name, i.Kind, i.Host, i.Cell(), i.Env)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", mark, i.Name, i.Kind, i.Host, i.Cell(), bindingLabel(i.Profile, i.Env))
 	}
 	for _, c := range unregistered {
-		fmt.Fprintf(w, "\t%s\t%s\t%s\t%s\t%s\n", c.InstanceId, instances.KindCloud, c.Host, "(not in local list)", portalEnvironment)
+		fmt.Fprintf(w, "\t%s\t%s\t%s\t%s\t%s\n", c.InstanceId, instances.KindCloud, c.Host, "(not in local list)", bindingLabel(cloudBinding()))
 	}
 	w.Flush()
 }
 
 func listPortalInstances(out io.Writer) error {
-	p, err := portal.NewPortal(portalEnvironment)
+	p, err := newCloudPortal(true)
 	if err != nil {
 		return err
 	}
@@ -321,7 +347,7 @@ func listPortalInstances(out io.Writer) error {
 
 // listPortalInstancesJSON prints the portal's instances (--cloud, --verbose) as JSON.
 func listPortalInstancesJSON(cmd *cobra.Command) error {
-	p, err := portal.NewPortal(portalEnvironment)
+	p, err := newCloudPortal(true)
 	if err != nil {
 		return err
 	}
@@ -342,7 +368,10 @@ var createInstancesCmd = &cobra.Command{
 	Annotations: noTarget,
 	Short:       "Creates a new cloud instance",
 	Long: `Creates a new cloud instance on portal.wandelbots.io, adds it to the local list
-(named after its instance id) and selects it.
+(named after its instance id) and selects it. With --profile (or the profile "default")
+it is created through that customer-hosted NOVA Cloud's Portal and bound to the profile;
+its host must be below the cloud's domain. An id that an entry of another NOVA Cloud
+already has is not added.
 
 With --no-select the selection stays as it is, e.g. while other sessions or agents work
 against the selected instance; target the new one with --instance <id>.`,
@@ -354,11 +383,17 @@ $ nova instance create --name my-instance --ttl 10
 
 # create without changing the selected instance
 $ nova instance create --name my-instance --no-select
+
+# create on a customer-hosted NOVA Cloud
+$ nova --profile acme instance create --name my-instance
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		started := time.Now()
 
-		p, err := portal.NewPortal(portalEnvironment)
+		if err := useUnboundCloud(); err != nil {
+			return err
+		}
+		p, err := newCloudPortal(true)
 		if err != nil {
 			return err
 		}
@@ -409,6 +444,10 @@ $ nova instance create --name my-instance --no-select
 			fmt.Fprint(cmd.ErrOrStderr(), keepAliveHint(entry.Name))
 		}
 
+		if err != nil && oauth.ActiveSession() != nil {
+			// not registered (untrusted host, id of another NOVA Cloud): never wait on it
+			return err
+		}
 		if !createNoWaitInstance {
 			fmt.Fprintln(os.Stderr, "Waiting for instance to be in running state...")
 			// portal api just checks if the kustomization is done
@@ -419,7 +458,8 @@ $ nova instance create --name my-instance --no-select
 			fmt.Fprintln(os.Stderr, "Waiting for core services to be ready...")
 			// now we need to check if all nova services are in running state
 			to := time.Duration(timeoutCreateInstance) * time.Second
-			if err := nova.WaitForAllRunning(instance.Host, started, to, checkInstanceStatusInterval); err != nil {
+			// the registered host (https for a profile's instance)
+			if err := nova.WaitForAllRunning(entry.Host, started, to, checkInstanceStatusInterval); err != nil {
 				return err
 			}
 		}
@@ -437,7 +477,9 @@ var selectInstanceCmd = &cobra.Command{
 	Long: `Selects the instance commands work against by default.
 
 <name> is an entry of 'nova instance list'. If there is no such entry and you are logged
-in, it is looked up as a cloud instance id on portal.wandelbots.io and added.
+in, it is looked up as a cloud instance id on portal.wandelbots.io (with --profile, or the
+profile "default", on that NOVA Cloud's Portal, bound to the profile) and added. An id
+that entries of different NOVA Clouds share is ambiguous: select the entry by name.
 
 To target an instance for a single invocation without changing the selection, use the
 global --instance flag or the NOVA_INSTANCE environment variable instead.`,
@@ -447,17 +489,29 @@ global --instance flag or the NOVA_INSTANCE environment variable instead.`,
 		if err != nil {
 			return err
 		}
-		if inst, ok := lookupCloudEntry(r, name); ok {
+		inst, ok, err := lookupCloudEntry(r, name)
+		if err != nil {
+			return err
+		}
+		if ok {
+			// a selection the invocation's login contradicts is refused before
+			// anything is written
+			if err := checkEntryLogin(inst); err != nil {
+				return err
+			}
 			if err := r.Select(inst.Name); err != nil {
 				return err
 			}
 			return saveRegistry(r)
 		}
 
+		if err := useUnboundCloud(); err != nil {
+			return err
+		}
 		if !loggedIn() {
 			return fmt.Errorf("%w: %q (see 'nova instance list'; log in with 'nova login' to select a cloud instance by id)", instances.ErrNotFound, name)
 		}
-		p, err := portal.NewPortal(portalEnvironment)
+		p, err := newCloudPortal(true)
 		if err != nil {
 			return err
 		}
@@ -501,9 +555,14 @@ $ nova instance info lab
 			if err != nil {
 				return err
 			}
-			if inst, local = lookupCloudEntry(r, name); !local {
+			if inst, local, err = lookupCloudEntry(r, name); err != nil {
+				return err
+			} else if !local {
 				// not in the local list: treat it as a cloud instance id (previous behaviour)
 				inst = instances.Instance{Name: name, Kind: instances.KindCloud, ID: name}
+				if err := useUnboundCloud(); err != nil {
+					return err
+				}
 			} else if err := useInstanceEnv(inst); err != nil {
 				return err
 			}
@@ -600,13 +659,16 @@ $ nova instance start instancename
 			return err
 		}
 
-		p, err := portal.NewPortal(portalEnvironment)
+		p, err := newCloudPortal(true)
 		if err != nil {
 			return err
 		}
 
 		instanceInfo, err := p.GetInstance(instanceId)
 		if err != nil {
+			return err
+		}
+		if instanceInfo.Host, err = trustPortalHost(instanceInfo.Host); err != nil {
 			return err
 		}
 
@@ -654,7 +716,7 @@ $ nova instance stop instancename
 			return err
 		}
 
-		p, err := portal.NewPortal(portalEnvironment)
+		p, err := newCloudPortal(true)
 		if err != nil {
 			return err
 		}
@@ -754,19 +816,30 @@ func registerCloudInstance(errOut io.Writer, id, host string, selectIt bool) err
 // registerCloudInstanceEntry is registerCloudInstance and returns the entry (with the
 // name it got, also when saving failed).
 func registerCloudInstanceEntry(errOut io.Writer, id, host string, selectIt bool) (instances.Instance, error) {
+	profile, env := cloudBinding()
+	failed := instances.Instance{Name: id, Kind: instances.KindCloud, ID: id, Host: host, Env: env, Profile: profile}
+	// the host decides where the profile's login goes: only hosts of its cluster
+	host, err := trustPortalHost(host)
+	if err != nil {
+		return failed, err
+	}
 	r, err := loadRegistry()
 	if err != nil {
-		return instances.Instance{Name: id, Kind: instances.KindCloud, ID: id, Host: host, Env: string(portalEnvironment)}, err
+		return failed, err
 	}
-	inst, ok := r.FindByID(instances.KindCloud, id)
+	inst, ok := r.FindProfileID(id, profile)
 	if !ok {
+		// never overwrite or shadow an entry of another NOVA Cloud with this id
+		if other, taken := r.FindCloudByIDAnyDeployment(id, profile); taken {
+			return failed, fmt.Errorf("%w: %q is already the instance %q of another NOVA Cloud; not added (see IC-1546)", instances.ErrAmbiguousID, id, other.Name)
+		}
 		inst = instances.Instance{Name: r.FreeName(id), Kind: instances.KindCloud, ID: id}
 		if inst.Name != id {
 			fmt.Fprintf(errOut, "the name %q is already used by another instance, added cloud instance %s as %q\n", id, id, inst.Name)
 		}
 	}
 	inst.Host = host
-	inst.Env = string(portalEnvironment)
+	inst.Env, inst.Profile = env, profile
 	if err := r.Put(inst); err != nil {
 		return inst, err
 	}
@@ -779,11 +852,44 @@ func registerCloudInstanceEntry(errOut io.Writer, id, host string, selectIt bool
 }
 
 // lookupCloudEntry finds a local entry by name, or a cloud entry by its instance id.
-func lookupCloudEntry(r *instances.Registry, name string) (instances.Instance, bool) {
+// An id shared by entries of different NOVA Clouds is an error.
+func lookupCloudEntry(r *instances.Registry, name string) (instances.Instance, bool, error) {
 	if inst, ok := r.Get(name); ok {
-		return inst, true
+		return inst, true, nil
 	}
-	return r.FindByID(instances.KindCloud, name)
+	return r.FindCloudByID(name)
+}
+
+// bindingLabel is the ENV column: the environment, or the profile of a
+// customer-hosted NOVA Cloud.
+func bindingLabel(profile, env string) string {
+	if profile != "" {
+		return "profile:" + profile
+	}
+	return env
+}
+
+// checkEntryLogin validates that inst can be used with this invocation's
+// --profile/NOVA_PROFILE and --env/NOVA_ENV (ADR-0022) and, for an entry bound
+// to a profile, that the profile exists and owns the entry's host. It changes
+// nothing.
+func checkEntryLogin(inst instances.Instance) error {
+	if inst.Kind != instances.KindCloud {
+		return nil
+	}
+	name, src, err := sessionProfile(inst)
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		_, _, err := resolveEnv(inst)
+		return err
+	}
+	s, err := startProfileSession(name, src)
+	if err != nil {
+		return err
+	}
+	return trustEntryHost(s, inst)
 }
 
 func cloudID(inst instances.Instance, fallback string) string {
@@ -802,9 +908,12 @@ func cloudTarget(args []string, verb string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		inst, ok := lookupCloudEntry(r, name)
+		inst, ok, err := lookupCloudEntry(r, name)
+		if err != nil {
+			return "", err
+		}
 		if !ok {
-			return name, nil
+			return name, useUnboundCloud()
 		}
 		if err := requireKind(inst, instances.KindCloud, verb); err != nil {
 			return "", err
@@ -849,11 +958,7 @@ func requireKind(inst instances.Instance, kind instances.Kind, verb string) erro
 // fetchCloudInstance looks up a cloud instance; best-effort lookups (interactive=false)
 // never start the interactive login.
 func fetchCloudInstance(id string, interactive bool) (portal.UserInstance, error) {
-	newPortal := portal.NewPortalNonInteractive
-	if interactive {
-		newPortal = portal.NewPortal
-	}
-	p, err := newPortal(portalEnvironment)
+	p, err := newCloudPortal(interactive)
 	if err != nil {
 		return portal.UserInstance{}, err
 	}
@@ -861,6 +966,9 @@ func fetchCloudInstance(id string, interactive bool) (portal.UserInstance, error
 }
 
 func loggedIn() bool {
+	if oauth.ActiveSession() != nil {
+		return true // renewal decides; it never prompts
+	}
 	token, err := oauth.LoadToken()
 	return err == nil && token.OAuth2Token.AccessToken != ""
 }
@@ -891,7 +999,10 @@ func completeInstance(cmd *cobra.Command, args []string, toComplete string) ([]s
 
 	// PreRun seems not to be executed for completion thats why we do it explicitly here
 	setPortalEnvironment(cmd, args)
-	p, err := portal.NewPortalNonInteractive(portalEnvironment)
+	if applySession(instances.Instance{}) != nil || useUnboundCloud() != nil {
+		return comp, directive
+	}
+	p, err := newCloudPortal(false)
 	if err != nil {
 		return comp, directive
 	}
@@ -900,9 +1011,10 @@ func completeInstance(cmd *cobra.Command, args []string, toComplete string) ([]s
 		return comp, directive
 	}
 	r, _ := loadRegistry()
+	boundProfile, _ := cloudBinding()
 	for _, instance := range cloud {
 		if r != nil {
-			if _, ok := r.FindByID(instances.KindCloud, instance.InstanceId); ok {
+			if _, ok := r.FindProfileID(instance.InstanceId, boundProfile); ok {
 				continue
 			}
 		}

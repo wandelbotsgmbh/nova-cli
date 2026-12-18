@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -70,7 +71,7 @@ func NewClientWithToken(host string) (*apiv1.ClientWithResponses, error) {
 
 	host = HostWithProtocol(host) + API_BASE_V1
 
-	client, err := apiv1.NewClientWithResponses(host, apiv1.WithHTTPClient(httpx.Client()), apiv1.WithRequestEditorFn(oauth.SetAuthForClient), apiv1.WithRequestEditorFn(version.SetUserAgent))
+	client, err := apiv1.NewClientWithResponses(host, apiv1.WithHTTPClient(profileSafeClient()), apiv1.WithRequestEditorFn(oauth.SetAuthForClient), apiv1.WithRequestEditorFn(version.SetUserAgent))
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +91,7 @@ func NewV2ClientWithToken(host string) (*apiv2.ClientWithResponses, error) {
 
 	host = HostWithProtocol(host) + API_BASE_V2
 
-	client, err := apiv2.NewClientWithResponses(host, apiv2.WithHTTPClient(httpx.Client()), apiv2.WithRequestEditorFn(oauth.SetAuthForClient), apiv2.WithRequestEditorFn(version.SetUserAgent))
+	client, err := apiv2.NewClientWithResponses(host, apiv2.WithHTTPClient(profileSafeClient()), apiv2.WithRequestEditorFn(oauth.SetAuthForClient), apiv2.WithRequestEditorFn(version.SetUserAgent))
 	if err != nil {
 		return nil, err
 	}
@@ -225,4 +226,12 @@ func WaitForAllRunning(host string, started time.Time, timeout time.Duration, in
 
 		time.Sleep(interval)
 	}
+}
+
+// profileSafeClient is the HTTP client of the generated instance clients: it
+// follows no redirect while a profile's login is in use (oauth.NoProfileRedirect).
+func profileSafeClient() *http.Client {
+	c := httpx.Client()
+	c.CheckRedirect = oauth.NoProfileRedirect
+	return c
 }

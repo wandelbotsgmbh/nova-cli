@@ -103,7 +103,11 @@ func setToken(v *viper.Viper, token *oauth2.Token, env AuthEnvironment) {
 }
 
 // LoadToken loads the login of the active environment.
+// While a profile session is active it fails: that login must not be sent.
 func LoadToken() (WaboAuthToken, error) {
+	if ActiveSession() != nil {
+		return WaboAuthToken{}, ErrProfileSessionActive
+	}
 	return LoadTokenFor(ActiveEnvironment())
 }
 

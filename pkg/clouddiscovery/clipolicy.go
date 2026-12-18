@@ -120,6 +120,36 @@ func (r *Result) CLIPolicy() (*CLIPolicy, error) {
 	return p, nil
 }
 
+// ValidateAPIScopes checks scopes as the CLI policy does: OpenID Connect scopes
+// are skipped, the others must be fully qualified delegated scopes of one API
+// resource (no bare names, .default or Graph), and at least one must remain.
+func ValidateAPIScopes(scopes []string) error {
+	if len(scopes) > maxPolicyEntries {
+		return fmt.Errorf("%w: too many scopes", ErrInvalidCLIPolicy)
+	}
+	resource, n := "", 0
+	for _, s := range scopes {
+		if s != strings.TrimSpace(s) {
+			return fmt.Errorf("%w: scope with surrounding space", ErrInvalidCLIPolicy)
+		}
+		if identityScopes[strings.ToLower(s)] {
+			continue
+		}
+		res, err := scopeResource(s)
+		if err != nil {
+			return err
+		}
+		if resource != "" && !strings.EqualFold(resource, res) {
+			return fmt.Errorf("%w: scopes of more than one API resource", ErrInvalidCLIPolicy)
+		}
+		resource, n = res, n+1
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: no delegated API scope", ErrInvalidCLIPolicy)
+	}
+	return nil
+}
+
 // scopeResource returns the resource of a fully qualified delegated scope
 // (<resource>/<permission>). Bare names (Graph by default), .default, Graph
 // and anything that isn't an api://, https:// or GUID resource are rejected.

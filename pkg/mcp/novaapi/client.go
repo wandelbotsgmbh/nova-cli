@@ -61,6 +61,9 @@ func NewClient(baseURL string, httpClient *http.Client, editor RequestEditor, lo
 type Target struct {
 	BaseURL string
 	Env     string
+	// Profile is the login profile of a customer-hosted NOVA Cloud instance
+	// ("" for the portal environment's login).
+	Profile string
 }
 
 type targetKey struct{}

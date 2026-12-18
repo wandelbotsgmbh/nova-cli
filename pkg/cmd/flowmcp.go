@@ -12,6 +12,7 @@ import (
 	"github.com/wandelbotsgmbh/nova-cli/pkg/mcpbridge"
 	"github.com/wandelbotsgmbh/nova-cli/pkg/nova"
 	"github.com/wandelbotsgmbh/nova-cli/pkg/novaflow"
+	"github.com/wandelbotsgmbh/nova-cli/pkg/oauth"
 )
 
 var flowMCPPrint bool
@@ -72,7 +73,7 @@ registered side by side.`,
 		b := &mcpbridge.Bridge{
 			Endpoint: endpoint,
 			HTTP:     &hc,
-			Auth:     (&mcpSession{}).auth,
+			Auth:     (&mcpSession{base: oauth.ActiveSession()}).auth,
 			Hint:     "is NovaFlow 2026.9 or newer installed on the cell? check with 'nova flow status'",
 		}
 		return b.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())

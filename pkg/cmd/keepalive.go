@@ -160,8 +160,13 @@ func lifetimeTarget(cmd *cobra.Command, args []string, verb string) (lifetimeCli
 			return nil, inst, "", err
 		}
 		var ok bool
-		if inst, ok = lookupCloudEntry(r, name); !ok {
+		if inst, ok, err = lookupCloudEntry(r, name); err != nil {
+			return nil, inst, "", err
+		} else if !ok {
 			inst = instances.Instance{Name: name, Kind: instances.KindCloud, ID: name}
+			if err := useUnboundCloud(); err != nil {
+				return nil, inst, "", err
+			}
 		} else if err := useInstanceEnv(inst); err != nil {
 			return nil, inst, "", err
 		}
@@ -179,15 +184,20 @@ func lifetimeTarget(cmd *cobra.Command, args []string, verb string) (lifetimeCli
 	switch inst.Kind {
 	case instances.KindCloud:
 		id := cloudID(inst, inst.Name)
-		p, err := portal.NewPortal(portalEnvironment)
+		env := portalEnvironment
+		p, err := newCloudPortal(true)
 		if err != nil {
 			return nil, inst, "", err
 		}
-		env := portalEnvironment
+		refresh := func() error { return oauth.RefreshToken(cmd.Context(), env) }
+		if s := oauth.ActiveSession(); s != nil {
+			// renewed silently while the IdP permits it; never a browser
+			refresh = func() error { _, err := s.AccessToken(cmd.Context()); return err }
+		}
 		return &cloudLifetime{
 			portal:  p,
 			id:      id,
-			refresh: func() error { return oauth.RefreshToken(cmd.Context(), env) },
+			refresh: refresh,
 		}, inst, "cloud instance " + id, nil
 	case instances.KindK8sRun:
 		if inst.ID == "" {
@@ -348,10 +358,12 @@ func (k *keeper) runWith(cmd *cobra.Command, command []string) error {
 }
 
 // check extends the instance if needed and returns the delay until the next check.
-// Failures are reported and retried; only errInstanceGone is returned.
+// Failures are reported and retried; only errInstanceGone and a profile
+// needing a new sign-in (oauth.ErrSignInRequired, retrying can't help) are
+// returned.
 func (k *keeper) check() (time.Duration, error) {
 	st, err := k.client.lifetime()
-	if errors.Is(err, errInstanceGone) {
+	if errors.Is(err, errInstanceGone) || errors.Is(err, oauth.ErrSignInRequired) {
 		return 0, fmt.Errorf("%s: %w", k.name, err)
 	}
 	if err != nil {
@@ -377,11 +389,17 @@ func (k *keeper) check() (time.Duration, error) {
 		return clampCheck(left - k.margin), nil
 	}
 	if err := k.client.extend(); err != nil {
+		if errors.Is(err, oauth.ErrSignInRequired) {
+			return 0, fmt.Errorf("%s: %w", k.name, err)
+		}
 		fmt.Fprintf(k.log, "warning: can't extend %s: %v\n", k.name, err)
 		return keepAliveMinCheck, nil
 	}
 	after, err := k.client.lifetime()
 	if err != nil {
+		if errors.Is(err, oauth.ErrSignInRequired) {
+			return 0, fmt.Errorf("%s: %w", k.name, err)
+		}
 		fmt.Fprintf(k.log, "warning: extended %s, but can't read the new expiry: %v\n", k.name, err)
 		return keepAliveMinCheck, nil
 	}

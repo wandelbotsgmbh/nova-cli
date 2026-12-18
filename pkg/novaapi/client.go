@@ -57,7 +57,8 @@ func newClient(base string, hc *http.Client) (*Client, error) {
 	// the write would report the GET's answer although nothing was written.
 	h := *hc
 	h.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 || ingress.Strict.IsLoginRedirect(req.Response) ||
+		// a profile's login never follows a redirect (ADR-0022)
+		if len(via) >= 10 || oauth.ActiveSession() != nil || ingress.Strict.IsLoginRedirect(req.Response) ||
 			req.Method != via[0].Method ||
 			req.URL.Scheme != u.Scheme || req.URL.Host != u.Host {
 			return http.ErrUseLastResponse
